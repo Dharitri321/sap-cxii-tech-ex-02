@@ -1,0 +1,101 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-etl
+  labels:
+    app: order-etl
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: order-etl
+  template:
+    metadata:
+      labels:
+        app: order-etl
+    spec:
+      securityContext:
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+
+      # Init container: run ETL load before the API starts
+      initContainers:
+        - name: etl-init
+          image: order-etl:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python", "etl.py", "load", "data/orders.csv"]
+          env:
+            - name: DB_PATH
+              valueFrom:
+                configMapKeyRef:
+                  name: order-etl-config
+                  key: DB_PATH
+          volumeMounts:
+            - name: data-volume
+              mountPath: /data
+
+      containers:
+        - name: order-etl-api
+          image: order-etl:latest
+          imagePullPolicy: IfNotPresent
+          command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]
+          ports:
+            - containerPort: 8000
+              protocol: TCP
+
+          env:
+            - name: DB_PATH
+              valueFrom:
+                configMapKeyRef:
+                  name: order-etl-config
+                  key: DB_PATH
+            - name: EMBEDDING_MODEL
+              valueFrom:
+                configMapKeyRef:
+                  name: order-etl-config
+                  key: EMBEDDING_MODEL
+            - name: OPENAI_MODEL
+              valueFrom:
+                configMapKeyRef:
+                  name: order-etl-config
+                  key: OPENAI_MODEL
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: order-etl-secrets
+                  key: OPENAI_API_KEY
+
+          volumeMounts:
+            - name: data-volume
+              mountPath: /data
+
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "2Gi"
+
+          # Liveness probe — if this fails, the pod is restarted
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8000
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            failureThreshold: 3
+
+          # Readiness probe — pod only receives traffic when this passes
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8000
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            failureThreshold: 3
+
+      volumes:
+        - name: data-volume
+          emptyDir: {}
